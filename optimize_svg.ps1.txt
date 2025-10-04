@@ -1,0 +1,156 @@
+# optimize_svg.ps1
+# Usage: .\optimize_svg.ps1 "tkhnu logo.svg"
+
+param(
+  [Parameter(Mandatory=$false)]
+  [string]$InputPath = "tkhnu logo.svg"
+)
+
+if (!(Test-Path $InputPath)) {
+  Write-Error "File not found: $InputPath"
+  exit 1
+}
+
+# Resolve full paths
+$FullIn = (Resolve-Path $InputPath).Path
+$Dir    = Split-Path $FullIn
+$Name   = [System.IO.Path]::GetFileNameWithoutExtension($FullIn)
+$Ext    = [System.IO.Path]::GetExtension($FullIn)
+$Stamp  = (Get-Date).ToString("yyyyMMdd-HHmmss")
+$Backup = Join-Path $Dir "$Name.backup-$Stamp$Ext"
+$Tmp1   = Join-Path $Dir "$Name.tmp1.svg"
+$Tmp2   = Join-Path $Dir "$Name.tmp2.svg"
+$Out    = Join-Path $Dir "$Name.min.svg"
+
+# Backup original
+Copy-Item $FullIn $Backup -Force
+Write-Host "🔒 Backup created:" $Backup
+
+function SizeKB($p) {
+  if (Test-Path $p) { return [math]::Round((Get-Item $p).Length / 1KB, 2) } else { return 0 }
+}
+
+$origKB = SizeKB $FullIn
+Write-Host ("📦 Original size: {0} KB" -f $origKB)
+
+# Detect tools
+$HasScour   = $null -ne (Get-Command scour -ErrorAction SilentlyContinue)
+$HasSVGO    = $null -ne (Get-Command svgo  -ErrorAction SilentlyContinue)
+$HasNPX     = $null -ne (Get-Command npx   -ErrorAction SilentlyContinue)
+$HasInkscape= $null -ne (Get-Command inkscape -ErrorAction SilentlyContinue)
+
+# 1) Try Scour (best structural cleanup)
+$Current = $FullIn
+if ($HasScour) {
+  Write-Host "🧹 Running Scour..."
+  # Common Scour flags tuned for logo cleanup + precision
+  # Docs: scour --help
+  $scourArgs = @(
+    "--enable-id-stripping",
+    "--enable-comment-stripping",
+    "--remove-metadata",
+    "--strip-xml-prolog",
+    "--shorten-ids",
+    "--indent=none",
+    "--set-precision=3",
+    "--quiet",
+    "--create-groups",
+    "--simple-groups",
+    "-i", $Current,
+    "-o", $Tmp1
+  )
+  & scour $scourArgs 2>$null
+  if (Test-Path $Tmp1) { $Current = $Tmp1; Write-Host "✅ Scour OK: $(SizeKB $Current) KB" } 
+  else { Write-Warning "Scour failed or not effective; continuing..." }
+} else {
+  Write-Host "ℹ️ Scour not found. (Install with: pip install scour)"
+}
+
+# 2) Try SVGO (aggressive minification)
+function Run-SVGO($input, $output) {
+  $svgoConfig = @"
+{
+  "multipass": true,
+  "floatPrecision": 3,
+  "plugins": [
+    "removeDoctype",
+    "removeXMLProcInst",
+    "removeComments",
+    "removeMetadata",
+    "removeEditorsNSData",
+    "cleanupAttrs",
+    "minifyStyles",
+    "convertStyleToAttrs",
+    "cleanupIDs",
+    "convertPathData",
+    "convertTransform",
+    "removeUnknownsAndDefaults",
+    "removeUselessStrokeAndFill",
+    "removeNonInheritableGroupAttrs",
+    "removeUselessDefs",
+    "removeEmptyAttrs",
+    "removeHiddenElems",
+    "removeEmptyText",
+    "removeEmptyContainers",
+    "mergePaths",
+    "collapseGroups",
+    "convertShapeToPath",
+    "sortAttrs",
+    "removeDimensions"
+  ]
+}
+"@
+  $cfgPath = Join-Path $env:TEMP ("svgo-"+[guid]::NewGuid().ToString()+".json")
+  $svgoConfig | Out-File -FilePath $cfgPath -Encoding ascii
+
+  if ($HasSVGO) {
+    & svgo --config="$cfgPath" "$input" -o "$output"
+  } elseif ($HasNPX) {
+    & npx --yes svgo --config="$cfgPath" "$input" -o "$output"
+  } else {
+    return $false
+  }
+  Remove-Item $cfgPath -Force
+  return (Test-Path $output)
+}
+
+$DidSVGO = $false
+if ($HasSVGO -or $HasNPX) {
+  Write-Host "🪄 Running SVGO..."
+  if (Run-SVGO $Current $Tmp2) { $Current = $Tmp2; $DidSVGO = $true; Write-Host "✅ SVGO OK: $(SizeKB $Current) KB" }
+  else { Write-Warning "SVGO failed; continuing..." }
+} else {
+  Write-Host "ℹ️ SVGO not found. (Install with: npm i -g svgo  |  or use: npx svgo)"
+}
+
+# 3) Fallback: Inkscape Plain SVG + vacuum defs
+if (-not $DidSVGO -and $HasInkscape) {
+  Write-Host "🛠️ Using Inkscape fallback (plain svg + vacuum defs)..."
+  # Export plain SVG
+  & inkscape "$Current" --export-plain-svg="$Out" 2>$null
+  if (Test-Path $Out) {
+    # Vacuum defs (remove unused defs) — supported in many Inkscape builds
+    try {
+      & inkscape "$Out" --vacuum-defs 2>$null
+    } catch { }
+    $Current = $Out
+    Write-Host "✅ Inkscape export OK: $(SizeKB $Current) KB"
+  } else {
+    Write-Warning "Inkscape export failed; using the last best file as output."
+  }
+}
+
+# Finalize
+if ($Current -ne $Out) {
+  Copy-Item $Current $Out -Force
+}
+
+$finalKB = SizeKB $Out
+if ((Test-Path $Out) -and $finalKB -gt 0) {
+  Write-Host ("🎯 Final output: {0}" -f $Out)
+  Write-Host ("📉 Reduced from {0} KB to {1} KB  (−{2} KB, {3}% smaller)" -f $origKB, $finalKB, ($origKB-$finalKB), [math]::Round((($origKB-$finalKB)/$origKB)*100,2))
+  exit 0
+} else {
+  Write-Warning "No optimized output produced. Keeping original."
+  exit 2
+}

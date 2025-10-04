@@ -1,0 +1,35 @@
+{
+  "coding": [
+    "python",
+    "javascript",
+    "react",
+    "api",
+    "function",
+    "error",
+    "regex",
+    "sql",
+    "docker",
+    "linux",
+    "script"
+  ],
+  "design": [
+    "ui",
+    "ux",
+    "figma",
+    "wireframe",
+    "prototype",
+    "layout",
+    "typography",
+    "palette"
+  ],
+  "tkhnu": [
+    "tkhnu",
+    "omm",
+    "taios",
+    "ommxpl",
+    "nav bar",
+    "investor",
+    "hero"
+  ],
+  "miscellaneous": []
+}
